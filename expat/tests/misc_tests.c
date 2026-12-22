@@ -1997,6 +1997,62 @@ START_TEST(test_misc_nested_element_false_positive) {
 }
 END_TEST
 
+static int
+feedPercentEntityDecl(XML_Parser parser, const XML_Char *context,
+                      const XML_Char *base, const XML_Char *systemId,
+                      const XML_Char *publicId) {
+  UNUSED_P(base);
+  UNUSED_P(publicId);
+
+  const XML_Char dtdName[]
+      = {ASCII_t, ASCII_4, ASCII_PERIOD, ASCII_d, ASCII_t, ASCII_d, '\0'};
+  if (xcscmp(systemId, dtdName) != 0)
+    assert_true(0 && "unexpected system ID");
+
+  XML_Parser subParser = XML_ExternalEntityParserCreate(parser, context, NULL);
+  assert_true(subParser != NULL);
+
+  const char *const dtd = XML_GetUserData(parser);
+  const enum XML_Status status
+      = XML_Parse64_SINGLE_BYTES(subParser, dtd, strlen(dtd), XML_TRUE);
+  XML_ParserFree(subParser);
+  return status;
+}
+
+START_TEST(test_misc_percent_in_entity_decl_issue_1578) {
+  // Parameter entity "percent" expands to a lone "%" at the end of its buffer
+  const char *const mainDoc = "<?xml version='1.0'?>\n"
+                              "<!DOCTYPE root SYSTEM 't4.dtd'>\n"
+                              "<root>&abc;</root>\n";
+  const char *const dtds[] = {
+      // Test case t4 from the libxml2 test suite
+      "<!ENTITY % percent '&#x25;'>\n"
+      "<!ENTITY %percent; def 'ghi'>\n"
+      "<!ENTITY abc '%def;'>\n"
+      "<!ELEMENT root (#PCDATA)>\n",
+      // Test case t4a from the libxml2 test suite, i.e. without white space
+      "<!ENTITY % percent '&#x25;'>\n"
+      "<!ENTITY%percent;def 'ghi'>\n"
+      "<!ENTITY abc '%def;'>\n"
+      "<!ELEMENT root (#PCDATA)>\n",
+  };
+
+  for (size_t i = 0; i < sizeof(dtds) / sizeof(dtds[0]); i++) {
+    XML_Parser parser = XML_ParserCreate(NULL);
+    assert_true(parser != NULL);
+    XML_SetUserData(parser, (void *)dtds[i]);
+    XML_SetParamEntityParsing(parser, XML_PARAM_ENTITY_PARSING_ALWAYS);
+    XML_SetExternalEntityRefHandler(parser, feedPercentEntityDecl);
+
+    if (XML_Parse_SINGLE_BYTES(parser, mainDoc, (int)strlen(mainDoc), XML_TRUE)
+        == XML_STATUS_ERROR)
+      xml_failure(parser);
+
+    XML_ParserFree(parser);
+  }
+}
+END_TEST
+
 void
 make_miscellaneous_test_case(Suite *s) {
   TCase *tc_misc = tcase_create("miscellaneous tests");
@@ -2059,4 +2115,6 @@ make_miscellaneous_test_case(Suite *s) {
   tcase_add_test(tc_misc, test_misc_shared_dtd_robustness_linear);
   tcase_add_test(tc_misc, test_misc_shared_dtd_robustness_tree);
   tcase_add_test(tc_misc, test_misc_nested_element_false_positive);
+  tcase_add_test__ifdef_xml_dtd(tc_misc,
+                                test_misc_percent_in_entity_decl_issue_1578);
 }
