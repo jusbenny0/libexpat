@@ -1997,6 +1997,124 @@ START_TEST(test_misc_nested_element_false_positive) {
 }
 END_TEST
 
+struct PeDeclEntityData {
+  const char *dtd;
+  CharData *storage;
+  enum XML_Error subError;
+};
+
+static int
+feedPeDeclExternalEntity(XML_Parser parser, const XML_Char *context,
+                         const XML_Char *base, const XML_Char *systemId,
+                         const XML_Char *publicId) {
+  struct PeDeclEntityData *const data = XML_GetUserData(parser);
+  UNUSED_P(base);
+  UNUSED_P(systemId);
+  UNUSED_P(publicId);
+
+  XML_Parser subParser = XML_ExternalEntityParserCreate(parser, context, NULL);
+  if (subParser == NULL)
+    fail("Could not create external entity parser.");
+
+  const enum XML_Status status
+      = XML_Parse(subParser, data->dtd, (int)strlen(data->dtd), XML_TRUE);
+  if (status == XML_STATUS_ERROR)
+    data->subError = XML_GetErrorCode(subParser);
+  XML_ParserFree(subParser);
+  return status;
+}
+
+static void
+peDeclCharHandler(void *userData, const XML_Char *s, int len) {
+  struct PeDeclEntityData *const data = userData;
+  if (data->storage != NULL)
+    CharData_AppendXMLChars(data->storage, s, len);
+}
+
+START_TEST(test_misc_pe_percent_in_entity_decl_issue_1578) {
+  const char *const mainDoc = "<?xml version='1.0'?>\n"
+                              "<!DOCTYPE root SYSTEM 't4.dtd'>\n"
+                              "<root>&abc;</root>\n";
+
+  // Valid cases: internal PE expanding to "%", with and without following
+  // space, and via a nested parameter entity reference.
+  const char *const validDtds[] = {
+      "<!ENTITY % percent \"&#x25;\">\n"
+      "<!ENTITY %percent; def \"ghi\">\n"
+      "<!ENTITY abc \"%def;\">\n"
+      "<!ELEMENT root (#PCDATA)>\n",
+      "<!ENTITY % percent \"&#x25;\">\n"
+      "<!ENTITY %percent;def \"ghi\">\n"
+      "<!ENTITY abc \"%def;\">\n"
+      "<!ELEMENT root (#PCDATA)>\n",
+      "<!ENTITY % percent \"&#x25;\">\n"
+      "<!ENTITY % wrap \"&#x25;percent;\">\n"
+      "<!ENTITY %wrap; def \"ghi\">\n"
+      "<!ENTITY abc \"%def;\">\n"
+      "<!ELEMENT root (#PCDATA)>\n",
+  };
+
+  for (size_t i = 0; i < sizeof(validDtds) / sizeof(validDtds[0]); i++) {
+    CharData storage;
+    CharData_Init(&storage);
+    struct PeDeclEntityData data = {validDtds[i], &storage, XML_ERROR_NONE};
+
+    XML_Parser parser = XML_ParserCreate(NULL);
+    assert_true(parser != NULL);
+    XML_SetUserData(parser, &data);
+    XML_SetParamEntityParsing(parser, XML_PARAM_ENTITY_PARSING_ALWAYS);
+    XML_SetExternalEntityRefHandler(parser, feedPeDeclExternalEntity);
+    XML_SetCharacterDataHandler(parser, peDeclCharHandler);
+
+    if (XML_Parse_SINGLE_BYTES(parser, mainDoc, (int)strlen(mainDoc), XML_TRUE)
+        == XML_STATUS_ERROR)
+      xml_failure(parser);
+
+    assert_true(data.subError == XML_ERROR_NONE);
+#if XML_GE == 1
+    CharData_CheckXMLChars(&storage, XCS("ghi"));
+#endif
+    XML_ParserFree(parser);
+  }
+
+  // Invalid cases that must remain rejected with their expected errors.
+  struct InvalidCase {
+    const char *dtd;
+    enum XML_Error expectedSubError;
+  };
+  const struct InvalidCase invalidCases[] = {
+      {"<!ENTITY % percent \"&#x25;\">\n"
+       "<!ENTITY %percent;>\n",
+       XML_ERROR_SYNTAX},
+      {"<!ENTITY % percent \"&#x25;\">\n"
+       "%percent;\n",
+       XML_ERROR_SYNTAX},
+      {"<!ENTITY % bad \"&#x25;x\">\n"
+       "<!ENTITY %bad; def \"ghi\">\n",
+       XML_ERROR_UNCLOSED_TOKEN},
+      {"<!ENTITY % bad \"abc&#x25;\">\n"
+       "<!ENTITY abc \"%bad;\">\n",
+       XML_ERROR_INVALID_TOKEN},
+  };
+
+  for (size_t i = 0; i < sizeof(invalidCases) / sizeof(invalidCases[0]); i++) {
+    struct PeDeclEntityData data = {invalidCases[i].dtd, NULL, XML_ERROR_NONE};
+
+    XML_Parser parser = XML_ParserCreate(NULL);
+    assert_true(parser != NULL);
+    XML_SetUserData(parser, &data);
+    XML_SetParamEntityParsing(parser, XML_PARAM_ENTITY_PARSING_ALWAYS);
+    XML_SetExternalEntityRefHandler(parser, feedPeDeclExternalEntity);
+
+    assert_true(XML_Parse(parser, mainDoc, (int)strlen(mainDoc), XML_TRUE)
+                == XML_STATUS_ERROR);
+    assert_true(XML_GetErrorCode(parser) == XML_ERROR_EXTERNAL_ENTITY_HANDLING);
+    assert_true(data.subError == invalidCases[i].expectedSubError);
+    XML_ParserFree(parser);
+  }
+}
+END_TEST
+
 void
 make_miscellaneous_test_case(Suite *s) {
   TCase *tc_misc = tcase_create("miscellaneous tests");
@@ -2059,4 +2177,6 @@ make_miscellaneous_test_case(Suite *s) {
   tcase_add_test(tc_misc, test_misc_shared_dtd_robustness_linear);
   tcase_add_test(tc_misc, test_misc_shared_dtd_robustness_tree);
   tcase_add_test(tc_misc, test_misc_nested_element_false_positive);
+  tcase_add_test__ifdef_xml_dtd(tc_misc,
+                                test_misc_pe_percent_in_entity_decl_issue_1578);
 }
