@@ -1098,8 +1098,18 @@ PREFIX(prologTok)(const ENCODING *enc, const char *ptr, const char *end,
     }
     *nextTokPtr = ptr;
     return XML_TOK_PROLOG_S;
-  case BT_PERCNT:
-    return PREFIX(scanPercent)(enc, ptr + MINBPC(enc), end, nextTokPtr);
+  case BT_PERCNT: {
+    const int percentTok
+        = PREFIX(scanPercent)(enc, ptr + MINBPC(enc), end, nextTokPtr);
+    /* A lone "%" at the end of a buffer (e.g. a parameter entity expanding to
+       "%" in "<!ENTITY %percent; def 'ghi'>") is a complete XML_TOK_PERCENT
+       token, though more input could still turn it into "%name;". */
+    if (percentTok == XML_TOK_PARTIAL && ptr + MINBPC(enc) == end) {
+      *nextTokPtr = end;
+      return -XML_TOK_PERCENT;
+    }
+    return percentTok;
+  }
   case BT_COMMA:
     *nextTokPtr = ptr + MINBPC(enc);
     return XML_TOK_COMMA;
